@@ -21,6 +21,10 @@ Environment=LOG_DIR=/var/log/emon2influx-parser
 Environment=QUARANTINE_FILE=/var/log/emon2influx-parser/quarantine.jsonl
 Restart=always
 RestartSec=5
+# A hung process is killed (SIGABRT) and restarted if it sends no WATCHDOG=1 for 120 s.
+# The parser pings every 30 s from its main loop (doc/crash-resilience.md §2.3).
+WatchdogSec=120
+NotifyAccess=main
 # Time to drain the queue and flush the last batch to InfluxDB or the spool.
 TimeoutStopSec=45
 

@@ -293,6 +293,11 @@ class diagrams are in [class-diagram.md](class-diagram.md).
 - **Sink flush thread:** writes batches and empties the spool.
 - **Queue limit:** the queue holds 10,000 messages. When it is full, the oldest are dropped and counted. That only happens if parsing cannot keep up.
 
+**Lifecycle and failures** (design: [crash-resilience.md](crash-resilience.md)).
+- **Caught:** any `Exception` while processing one message (`Pipeline.process`). The message is counted as `rejected`, reported as category `internal` and quarantined; the worker continues with the next message, also during shutdown (`drain`). `Worker.run` also catches failures of the hourly summary and the health write, logging them at most once per hour per call site.
+- **Still stops the process:** startup and configuration errors, and `BaseException` (`KeyboardInterrupt`, `SystemExit`, `MemoryError`). systemd restarts it (`Restart=always`).
+- **Hang:** the worker pings the systemd watchdog (`WATCHDOG=1` to `$NOTIFY_SOCKET`, at most every 30 s; a no-op outside systemd). `faulthandler` is enabled, so a watchdog kill prints the thread stacks to journald.
+
 ## 7. Buffering when InfluxDB is unavailable
 
 1. **Batching.** Points are written in batches of `INFLUX_BATCH_SIZE` or after `INFLUX_FLUSH_INTERVAL_MS`.
@@ -327,6 +332,7 @@ Limit: messages that never arrive are lost. That happens when the parser itself 
 | `mbus_time`       | capture time far from receipt time   | reading written at receipt time |
 | `influx_rejected` | 4xx from InfluxDB                    | batch quarantined              |
 | `spool_dropped`   | spool full                           | oldest points dropped          |
+| `internal`        | unexpected exception (a bug) while processing a message | message dropped and quarantined; traceback in `errors.log`; processing continues |
 
 **Where logs go** (`logging_setup.py`). Each record has one destination, so nothing is logged twice:
 
@@ -344,7 +350,8 @@ All files rotate hourly; `LOG_KEEP` files are kept.
 - signature;
 - meter manufacturer and DSMR version;
 - the offending telegram line;
-- a short message.
+- a short message;
+- for category `internal`: the full traceback (identifier values masked).
 
 **Quarantine** (`QUARANTINE_FILE`, JSON Lines). For each rejected message: time, category, and the raw payload with identifier values (`96.1.1`, `96.1.0`, `96.13.x`) replaced by `…`. It can be replayed later and turned into test cases (with fictitious signatures).
 
@@ -410,6 +417,7 @@ Only after these steps is switching production discussed.
   - `EnvironmentFile=/etc/emon2influx-parser/env` (mode 600);
   - `StateDirectory` for the spool, `LogsDirectory` for logs;
   - `Restart=always`;
+  - `WatchdogSec=120` with `NotifyAccess=main`: the parser pings every 30 s, a hung process is killed and restarted;
   - hardening options.
 - **Target:** directly on an LXC container; no container images (decided 2026-11-16).
 - **Switching over.**

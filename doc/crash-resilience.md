@@ -1,6 +1,6 @@
 # Crash resilience (design)
 
-Status: **draft, not approved** (2026-12-07), tracked in issue #7. Nothing in this document is built yet.
+Status: **approved (2026-12-07), implemented in #7.**
 
 Goal: one unexpected error while processing a single message must not stop the parser for all
 kits, and when something does go wrong the cause must be traceable from the log files and the
@@ -62,7 +62,7 @@ failure there (for example a full disk while writing `health.json`) currently en
 too. Both calls are wrapped: `log.exception` once per failing call site per hour, loop continues.
 (To be checked in the implementation: whether `HealthReporter.write` already handles `OSError`.)
 
-### 2.3 Optional: systemd watchdog
+### 2.3 Systemd watchdog
 
 A hung process, for example a deadlock or a parser stuck in a loop, is not a crash and is not
 restarted. A watchdog covers it:
@@ -111,7 +111,8 @@ add 2.3 in the same issue only if approved.
 (diagnostics: the `internal` category and where the traceback goes) and, if 2.3 is approved,
 §11 (the unit file).
 
-## 6. Open questions
+## 6. Decisions
 
-1. Build the watchdog (2.3) in this issue, or leave it out?
-2. `WatchdogSec`: 120 s is a guess; the health write happens every 30 s.
+1. The watchdog (2.3) is built in this issue.
+2. `WatchdogSec=120`; the ping is sent at most every 30 s.
+3. `HealthReporter.write` already handles `OSError` itself; the wrapper in 2.2 covers any other exception.
