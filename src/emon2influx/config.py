@@ -80,7 +80,9 @@ class Settings:
             influx_flush_interval_ms=reader.integer("INFLUX_FLUSH_INTERVAL_MS", 1000, 50, 60_000),
             spool_dir=Path(reader.text("SPOOL_DIR", "spool")),
             spool_max_mb=reader.integer("SPOOL_MAX_MB", 6144, 1, 1_000_000),
-            signature_prefixes=reader.prefixes("SIGNATURE_PREFIXES", "2019-ETI-EMON-V01"),
+            signature_prefixes=reader.prefixes(
+                "SIGNATURE_PREFIXES", "2019-ETI-EMON-V01,2026-MNEXT-EMON-V02"
+            ),
             require_valid_crc=reader.boolean("REQUIRE_VALID_CRC", False),
             mode=mode,
             log_level=reader.choice(

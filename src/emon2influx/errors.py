@@ -11,6 +11,7 @@ class Category(StrEnum):
     CRC = "crc"
     TELEGRAM = "telegram"
     FIELD = "field"
+    TIMESTAMP = "timestamp"
     MBUS_TIME = "mbus_time"
     INFLUX_REJECTED = "influx_rejected"
     SPOOL_DROPPED = "spool_dropped"

@@ -36,6 +36,9 @@ otherwise):
 - Logs: stderr, `LOG_DIR/emon2influx-parser.log`, errors in `LOG_DIR/errors.log`, rejected
   messages in `QUARANTINE_FILE` (identifiers removed). An hourly summary is in the main log.
 - When InfluxDB is unreachable, batches are kept in `SPOOL_DIR` and replayed later.
+- `SIGNATURE_PREFIXES` (default `2019-ETI-EMON-V01,2026-MNEXT-EMON-V02`) lists the accepted kit
+  generations. V02 kits add a `timestamp` (Unix seconds, UTC), which becomes the time of the
+  electricity points; without a usable one the receive time is used (doc/architecture.md §3.3, §5).
 
 ## Testing against old logs
 

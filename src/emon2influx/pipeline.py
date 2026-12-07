@@ -30,7 +30,8 @@ class Pipeline:
         signature = None
         try:
             payload, signature = self.decoders.decode(raw, received_at)
-            reading = self.parser.parse(payload.p1, received_at)
+            at = payload.measured_at or received_at
+            reading = self.parser.parse(payload.p1, at)
         except RejectedMessage as rejected:
             self.metrics.incr("rejected")
             event = ErrorEvent(
@@ -46,6 +47,15 @@ class Pipeline:
             return []
 
         self.metrics.kit(signature.value)
+        if payload.timestamp_state in ("missing", "invalid", "implausible"):
+            self.metrics.incr("untimed")
+        if payload.timestamp_state in ("invalid", "implausible"):
+            event = ErrorEvent(
+                Category.TIMESTAMP,
+                f"kit timestamp {payload.timestamp_state}; receive time used",
+                signature=signature.value,
+            )
+            self.reporter.report(event, written=True)
         for issue in reading.issues:
             event = ErrorEvent(
                 Category(issue.category),
