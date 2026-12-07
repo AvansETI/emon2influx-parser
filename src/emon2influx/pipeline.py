@@ -1,5 +1,6 @@
 """One MQTT message → line-protocol lines, with every problem reported (§6, §8)."""
 
+import traceback
 from datetime import datetime
 
 from .diagnostics import ErrorEvent, ErrorReporter
@@ -44,6 +45,16 @@ class Pipeline:
             self.reporter.report(
                 event, raw=raw, quarantine=rejected.category != Category.PAYLOAD_SHAPE
             )
+            return []
+        except Exception as error:  # a bug or an unexpected shape must not stop all kits
+            self.metrics.incr("rejected")
+            event = ErrorEvent(
+                Category.INTERNAL,
+                f"{type(error).__name__}: {error}",
+                signature=signature.value if signature else None,
+                traceback=traceback.format_exc(),
+            )
+            self.reporter.report(event, raw=raw, quarantine=True)
             return []
 
         self.metrics.kit(signature.value)

@@ -16,6 +16,7 @@ class Category(StrEnum):
     INFLUX_REJECTED = "influx_rejected"
     SPOOL_DROPPED = "spool_dropped"
     QUEUE_DROPPED = "queue_dropped"
+    INTERNAL = "internal"
 
 
 class RejectedMessage(Exception):

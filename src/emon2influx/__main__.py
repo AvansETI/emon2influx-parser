@@ -7,6 +7,7 @@ python -m emon2influx --version          print the version and exit
 """
 
 import argparse
+import faulthandler
 import sys
 
 from dotenv import load_dotenv
@@ -45,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     from .app import main_with
+
+    faulthandler.enable()  # a watchdog SIGABRT then prints the thread stacks
 
     return main_with(settings)
 

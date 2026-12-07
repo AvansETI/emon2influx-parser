@@ -21,6 +21,7 @@ from .sink.writer import DryRunWriter, InfluxWriter, Writer
 from .source.mqtt import Message, MqttSource
 from .summary import SummaryReporter
 from .telegram.parser import TelegramParser
+from .watchdog import Watchdog
 
 QUEUE_SIZE = 10_000
 
@@ -38,6 +39,7 @@ class Components:
     summary: SummaryReporter
     field_map: FieldMapPublisher | None
     health: HealthReporter | None
+    watchdog: Watchdog
 
 
 def build(settings: Settings, writer: Writer | None = None) -> Components:
@@ -112,4 +114,5 @@ def build(settings: Settings, writer: Writer | None = None) -> Components:
         )
         if settings.health_file
         else None,
+        Watchdog(),
     )

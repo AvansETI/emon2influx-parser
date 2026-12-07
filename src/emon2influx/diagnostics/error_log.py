@@ -29,6 +29,8 @@ class ErrorLog:
         parts.append(event.message)
         if event.line:
             parts.append(f"line={mask_identifiers(event.line)!r}")
+        if event.traceback:
+            parts.append("\n" + mask_identifiers(event.traceback.rstrip()))
         self.logger.log(level, " ".join(parts))
         if limit_reached:
             self.logger.log(

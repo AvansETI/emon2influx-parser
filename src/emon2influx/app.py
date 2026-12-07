@@ -25,6 +25,7 @@ class App:
             components.sink,
             components.summary,
             components.health,
+            components.watchdog,
         )
         self.stop = threading.Event()
 

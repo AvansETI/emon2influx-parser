@@ -13,3 +13,4 @@ class ErrorEvent:
     meter: str | None = None
     version: str | None = None
     line: str | None = None
+    traceback: str | None = None
