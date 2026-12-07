@@ -80,9 +80,9 @@ class TestDecoders:
             self.registry.decode(raw, RECEIVED)
         assert error.value.category == category
 
-    def test_v02_prefix_without_decoder_is_unsupported(self) -> None:
-        registry = DecoderRegistry((*PREFIXES, "2026-MNEXT-EMON-V02"))
-        raw = payload("/X", signature="2026-MNEXT-EMON-V02-A1B2C3-000000")
+    def test_prefix_without_decoder_is_unsupported(self) -> None:
+        registry = DecoderRegistry((*PREFIXES, "2027-XX-EMON-V03"))
+        raw = payload("/X", signature="2027-XX-EMON-V03-A1B2C3-000000")
         with pytest.raises(RejectedMessage) as error:
             registry.decode(raw, RECEIVED)
         assert error.value.category == Category.PAYLOAD_UNSUPPORTED

@@ -18,7 +18,7 @@ WRITE = {
 def test_dry_run_is_the_default_and_needs_no_influx() -> None:
     settings = Settings.from_env(BASE)
     assert settings.mode == "dry-run"
-    assert settings.signature_prefixes == ("2019-ETI-EMON-V01",)
+    assert settings.signature_prefixes == ("2019-ETI-EMON-V01", "2026-MNEXT-EMON-V02")
     assert settings.log_dir == Path("logs")
 
 

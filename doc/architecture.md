@@ -70,8 +70,12 @@ UTF-8 JSON:
 }
 ```
 
-- This is the format of the V01 kits. V02 kits (`2026-MNEXT-EMON-V02`) will send a different
-  payload, not yet known (§3.4).
+- This is the format of the V01 kits. V02 kits (`2026-MNEXT-EMON-V02`) send the same shape plus
+  an optional Unix timestamp (§3.3):
+
+  ```json
+  {"datagram": {"signature": "2026-MNEXT-EMON-V02-A1B2C3-000000", "timestamp": 1796220200, "p1": "..."}}
+  ```
 - `s0` and `s1` (pulse inputs) are ignored.
 - Messages that are not a JSON object with `datagram.p1` and `datagram.signature` are rejected. This covers the bare `1` and the "hello" message.
 
@@ -84,10 +88,21 @@ UTF-8 JSON:
 ### 3.3 Payload formats per kit generation
 
 - **One decoder per payload format.** Each decoder turns its format into the same
-  `Payload(signature, p1, received_at)`. The parser and everything after it do not depend on the kit generation.
-- **A decoder registry maps signature prefixes to decoders.** It starts with `2019-ETI-EMON-V01` → `EmonV1Decoder`.
-- **V02 is added once its format is known.** That means one new decoder class, its fixtures, and a registry entry.
-- **Until then V02 messages are rejected** with category `payload_unsupported`. They are counted and quarantined, so the first real V02 messages are available as examples.
+  `Payload(signature, p1, received_at, measured_at, timestamp_state)`. The parser and everything after it do not depend on the kit generation.
+- **A decoder registry maps signature prefixes to decoders.** It holds `2019-ETI-EMON-V01` → `EmonV1Decoder` and `2026-MNEXT-EMON-V02` → `EmonV2Decoder`.
+- **Selection by prefix.** Both formats have the same outer shape, so among the decoders whose shape matches, the one whose prefix starts `datagram.signature` is used. If none fits, the first match decodes and the prefix check rejects the message with `payload_unsupported`: a 2019 message is never decoded by V02, and vice versa.
+- **V02 payload** (`EmonV2Decoder`, name `emon-v2`). `s0` and `s1` are ignored. `datagram.timestamp` is Unix time in seconds, UTC, from the kit's NTP-synchronised clock when the telegram was received completely. The kit omits it when its clock is not synchronised. The decoder sets `timestamp_state`:
+
+  | State         | Meaning                                                              | `measured_at` |
+  | ------------- | -------------------------------------------------------------------- | ------------- |
+  | `n/a`         | V01: no timestamp in the payload                                     | none          |
+  | `ok`          | integer, at most 5 minutes after receipt and at most 30 days before | the kit time  |
+  | `missing`     | no `timestamp`                                                       | none          |
+  | `invalid`     | not an integer (string, float, boolean), zero or negative            | none          |
+  | `implausible` | more than 5 minutes after receipt, or more than 30 days before it    | none          |
+
+  The 30 days allow QoS 1 redelivery after an outage. A bad timestamp never rejects the message.
+- **Time rules** (§5). Kit timestamp if plausible, else the receive time. Messages with `missing`, `invalid` or `implausible` increment the metric `untimed`; the last two also report an error with category `timestamp`.
 
 ### 3.4 Telegram
 
@@ -188,14 +203,14 @@ The following are never stored:
 ## 5. Time
 
 - InfluxDB stores everything in UTC. All timestamps are converted to UTC before writing.
-- **Electricity:** the receipt time. The meter clock was measured against the receipt time on 2026-11-16:
+- **Electricity:** the kit timestamp of V02 kits (§3.3) when it is plausible, otherwise the receipt time (always for V01). The meter's own time is not used for the time of electricity points. The meter clock was measured against the receipt time on 2026-11-16:
   - the median difference was 3 s;
   - the 5–95 % range was −45 s to +48 s;
   - the extremes were −58 s and +72 s;
   - the offset is constant per meter (clock drift).
 
-  The receipt time is therefore more accurate. The offset is stored as `clock_offset_s`.
-- **M-Bus (gas, water, heat):** the capture time from the telegram. It is converted from
+  The receipt time is therefore more accurate than the meter time. The offset is stored as `clock_offset_s`, measured against the time of the point (kit time for V02).
+- **M-Bus (gas, water, heat):** the capture time from the telegram, also for V02: M-Bus points keep their own time and do not use the kit timestamp. It is converted from
   Dutch local time:
   - a suffix `S` means summer time (UTC+2), `W` winter time (UTC+1);
   - without a suffix (old meters), the time is converted with the `Europe/Amsterdam` zone.
@@ -234,7 +249,7 @@ class diagrams are in [class-diagram.md](class-diagram.md).
 | `metrics.py`              | `Metrics`: all counters, thread-safe; `snapshot(reset)` |
 | `summary.py`              | `SummaryReporter`: the hourly summary line |
 | `source/mqtt.py`          | `MqttSource`: paho 2.x client, subscribes in `on_connect`, reconnects, queues raw payloads with their receipt time |
-| `payload/`                | `PayloadDecoder` (strategy) with `EmonV1Decoder`; `DecoderRegistry`: prefix → decoder (§3.3) |
+| `payload/`                | `PayloadDecoder` (strategy) with `EmonV1Decoder` and `EmonV2Decoder`; `DecoderRegistry`: prefix → decoder (§3.3) |
 | `signature.py`            | `Signature`: validation against the allowed prefixes; masking for logs |
 | `pipeline.py`             | `Pipeline`: decode → parse → build points; reports problems |
 | `telegram/frame.py`       | `TelegramFrame`: outer structure and CRC |
@@ -303,8 +318,9 @@ Limit: messages that never arrive are lost. That happens when the parser itself 
 | ----------------- | ------------------------------------ | ------------------------------ |
 | `payload_json`    | corrupt bytes, invalid UTF-8         | message rejected               |
 | `payload_shape`   | `1`, missing `datagram.p1`           | message rejected (logged at DEBUG; expected noise) |
-| `payload_unsupported` | prefix without a decoder (V02 for now) | message rejected and quarantined |
+| `payload_unsupported` | prefix without a decoder, or a decoder that does not belong to the prefix | message rejected and quarantined |
 | `signature`       | wrong prefix or format               | message rejected               |
+| `timestamp`       | V02 kit timestamp not an integer or implausible | written at receipt time, counted as `untimed` |
 | `crc`             | CRC mismatch                         | written with `crc_valid=false` (warning); rejected with `REQUIRE_VALID_CRC=true` |
 | `telegram`        | no `/` or `!`, truncated             | message rejected               |
 | `field`           | unparsable value, unexpected unit    | field skipped, rest written    |
@@ -340,6 +356,7 @@ All files rotate hourly; `LOG_KEEP` files are kept.
 - the spool size;
 - kits seen.
 
+The metric `untimed` counts V02 messages without a usable kit timestamp (`missing`, `invalid`, `implausible`).
 The main log no longer contains every message at INFO.
 
 ## 9. Configuration
@@ -617,7 +634,7 @@ The plan therefore uses the maximum over the whole lifetime.
 
 | #   | Topic                 | Status                                                                                          |
 | --- | --------------------- | ----------------------------------------------------------------------------------------------- |
-| 1   | V02 kits payload      | **Open.** Different from V01, not yet known. A decoder is added when it is (§3.3). Proposed fields `sent_at`, `synced`, `seq`: [high-availability.md](high-availability.md) §3.2. |
+| 1   | V02 kits payload      | **Resolved** (issue #3). Same shape as V01 plus an optional Unix `timestamp`; decoder `EmonV2Decoder` (§3.1, §3.3). The proposed fields `sent_at`, `synced`, `seq` in [high-availability.md](high-availability.md) §3.2 were not adopted. |
 | 2   | Approximated cos φ    | **Not done** (decided 2026-11-16). Not in DSMR; P/(U×I) is inaccurate with whole amperes.         |
 | 3   | GitHub repository     | **Done** (2026-11-16). Public repository under AvansETI; releases feed the updater (§11.1).      |
 | 4   | InfluxDB host         | **Done** (2026-11-16). Dev server: the public URL; production: the local address. Both are set in the env file only, never in the repository. |
