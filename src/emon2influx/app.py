@@ -26,6 +26,8 @@ class App:
             components.summary,
             components.health,
             components.watchdog,
+            logs=components.logs,
+            log_pipeline=components.log_pipeline,
         )
         self.stop = threading.Event()
 

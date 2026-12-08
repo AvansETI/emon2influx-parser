@@ -39,6 +39,9 @@ otherwise):
 - `SIGNATURE_PREFIXES` (default `2019-ETI-EMON-V01,2026-MNEXT-EMON-V02`) lists the accepted kit
   generations. V02 kits add a `timestamp` (Unix seconds, UTC), which becomes the time of the
   electricity points; without a usable one the receive time is used (doc/architecture.md §3.3, §5).
+- Kit event logs (`{"log": …}` objects from V02 kits on the same topic) are written to the
+  `kit_log` measurement (`INFLUX_LOG_MEASUREMENT`); see doc/architecture.md §3.5 and §4.5. Deploy
+  this parser before kits start publishing logs.
 
 ## Testing against old logs
 

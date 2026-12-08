@@ -45,7 +45,8 @@ class SummaryReporter:
             f"dropped={c['dropped'] + c['queue_dropped']} "
             f"spool={self.spool.count_files()} batch(es)/{self.spool.size_bytes / 1e6:.1f} MB "
             f"errors={{{_join(sorted(snap.errors.items()))}}} "
-            f"unknown_obis={{{_join(snap.unknown_codes.most_common(10))}}}"
+            f"unknown_obis={{{_join(snap.unknown_codes.most_common(10))}}} "
+            f"logs={c['logs']} log_rejected={c['log_rejected']} log_dropped={c['log_dropped']}"
         )
         log.info(line)
         return line

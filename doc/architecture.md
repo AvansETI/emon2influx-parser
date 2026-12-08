@@ -114,6 +114,30 @@ UTF-8 JSON:
 - **Telegrams without a CRC** (DSMR 2.2/3) are accepted.
 - **Version** comes from `1-3:0.2.8` (NL), `0-0:96.1.4` (BE) or is absent (old meters). It is stored as metadata only. Fields are recognised by their OBIS code, not by a parser per version, so a new version needs no new code path.
 
+### 3.5 Kit event logs
+
+V02 kits publish their event log on the same topic as the meter data, as a JSON object whose
+only top-level key is `log` (kit side: AvansETI/p1-meter-v3#82):
+
+```json
+{"log": {"signature": "2026-MNEXT-EMON-V02-A1B2C3-000000", "level": "warning",
+         "message": "wifi lost", "uptime_ms": 123456, "timestamp": 1796723000, "fw": "2026.12.4"}}
+```
+
+- **Routing.** The MQTT thread recognises a log by a cheap prefix check (`kitlog.looks_like_log`:
+  the object starts with the key `log`) and queues it on its own bounded queue (500 messages;
+  the oldest is dropped and counted as `log_dropped`). A burst of logs therefore cannot push out
+  meter data. The worker handles one log per meter message, and up to 50 when the meter queue is
+  idle.
+- **Validation** (`kitlog.LogPipeline`). The signature needs a V02 prefix that is in
+  `SIGNATURE_PREFIXES` (V01 kits do not log). `level` is `debug`, `info`, `warning` or `error`;
+  `message` a string of at most 1024 characters; `fw` a string of at most 32; `uptime_ms` a
+  non-negative integer; the whole payload at most 2048 bytes. `timestamp` follows §3.3.
+- **Rejections stay out of the meter-data error path.** An invalid log is counted as
+  `log_rejected` and logged at DEBUG; it is never quarantined and never increments `rejected`.
+- **Deploy order.** Run a parser with this feature in production before kits start publishing
+  logs; an older parser would quarantine every log message as `payload_unsupported`.
+
 ## 4. Output: InfluxDB schema
 
 **Measurement:** `dsmr`. **Tag:** `signature` only, exactly as today. The five existing field
@@ -199,6 +223,22 @@ The following are never stored:
 - `1-0:99.97.0`: the power failure event log with timestamps. The counters are stored instead.
 - The full identification line (see §4.1).
 - The raw telegram. It is only written to the quarantine file of a failed parse, with identifiers removed (§8).
+
+### 4.5 Kit logs
+
+**Measurement:** `kit_log` (`INFLUX_LOG_MEASUREMENT`), separate from the meter data. One point per log message.
+
+| Kind  | Name          | Type    | Content |
+| ----- | ------------- | ------- | ------- |
+| tag   | `signature`   | string  | the kit |
+| tag   | `level`       | string  | `debug`, `info`, `warning`, `error` |
+| field | `message`     | string  | the log text |
+| field | `fw`          | string  | firmware version |
+| field | `uptime_ms`   | integer | kit uptime at the event |
+
+Time: the kit timestamp when it is plausible (§3.3), otherwise the receive time. InfluxDB
+overwrites points with the same series and time, so within one process the time of a point is
+kept at least 1 µs after the previous one of the same signature and level. No retention policy.
 
 ## 5. Time
 
@@ -362,6 +402,8 @@ All files rotate hourly; `LOG_KEEP` files are kept.
 - errors per category;
 - the spool size;
 - kits seen.
+
+The summary ends with `logs`, `log_rejected` and `log_dropped` (§3.5).
 
 The metric `untimed` counts V02 messages without a usable kit timestamp (`missing`, `invalid`, `implausible`).
 The main log no longer contains every message at INFO.
