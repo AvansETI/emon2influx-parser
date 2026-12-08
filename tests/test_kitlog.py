@@ -76,6 +76,18 @@ class TestLogPipeline:
         second = p.process(log_message(), RECEIVED)[0].rsplit(" ", 1)[1]
         assert int(second) > int(first)
 
+    def test_burst_keeps_counting_within_the_second(self) -> None:
+        p, _ = pipeline()
+        times = [int(p.process(log_message(), RECEIVED)[0].rsplit(" ", 1)[1]) for _ in range(1000)]
+        assert times == sorted(set(times))
+        assert times[-1] - times[0] == 999 * 1000
+
+    def test_clock_jumping_back_is_not_pushed_forward(self) -> None:
+        p, _ = pipeline()
+        p.process(log_message(timestamp=KIT_TS), RECEIVED)
+        (line,) = p.process(log_message(timestamp=KIT_TS - 3600), RECEIVED)
+        assert line.endswith(f" {(KIT_TS - 3600) * 10**9}")
+
     @pytest.mark.parametrize(
         "raw",
         [

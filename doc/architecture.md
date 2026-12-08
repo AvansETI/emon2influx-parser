@@ -238,7 +238,7 @@ The following are never stored:
 
 Time: the kit timestamp when it is plausible (§3.3), otherwise the receive time. InfluxDB
 overwrites points with the same series and time, so within one process the time of a point is
-kept at least 1 µs after the previous one of the same signature and level. No retention policy.
+kept at least 1 µs after the previous one of the same signature and level when it falls within 1 s of it (a burst); a clock that jumped further back is used as it is. No retention policy.
 
 ## 5. Time
 

@@ -24,6 +24,9 @@ MAX_PAYLOAD_BYTES = 2048
 MAX_MESSAGE_CHARS = 1024
 MAX_FW_CHARS = 32
 _START = re.compile(rb'\s*\{\s*"log"\s*:')
+# Points of one series closer than this are a burst; each is moved 1 µs after the previous one.
+SAME_BURST_NS = 1_000_000_000
+STEP_NS = 1000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -87,7 +90,10 @@ class LogPipeline:
         measured_at, _ = parse_timestamp(body.get("timestamp"), received_at)
         when = _ns(measured_at or received_at)
         key = (signature.value, level)
-        when = max(when, self._last_ns.get(key, 0) + 1000)
+        last = self._last_ns.get(key)
+        # Only nudge within the same burst; a clock that jumped far back is taken as it is.
+        if last is not None and last - SAME_BURST_NS < when <= last:
+            when = last + STEP_NS
         self._last_ns[key] = when
         point = (
             Point(self.measurement)
