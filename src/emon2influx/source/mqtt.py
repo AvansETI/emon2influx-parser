@@ -14,6 +14,7 @@ from paho.mqtt.enums import CallbackAPIVersion
 from paho.mqtt.reasoncodes import ReasonCode
 
 from ..config import Settings
+from ..kitlog import looks_like_log
 
 log = logging.getLogger("emon2influx")
 
@@ -26,10 +27,14 @@ class MqttSource:
         settings: Settings,
         messages: "queue.Queue[Message]",
         on_drop: Callable[[], None],
+        logs: "queue.Queue[Message] | None" = None,
+        on_log_drop: Callable[[], None] = lambda: None,
     ) -> None:
         self.settings = settings
         self.messages = messages
         self.on_drop = on_drop
+        self.logs = logs
+        self.on_log_drop = on_log_drop
         self.client = mqtt.Client(
             callback_api_version=CallbackAPIVersion.VERSION2,
             client_id=settings.mqtt_client_id,
@@ -79,15 +84,24 @@ class MqttSource:
             log.info("disconnected from MQTT broker")
 
     def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage) -> None:
-        item = (bytes(message.payload), datetime.now(UTC))
+        payload = bytes(message.payload)
+        item = (payload, datetime.now(UTC))
+        if self.logs is not None and looks_like_log(payload):
+            # Own bounded queue: a burst of kit logs can never push out meter data.
+            self._put(self.logs, item, self.on_log_drop)
+        else:
+            self._put(self.messages, item, self.on_drop)
+
+    @staticmethod
+    def _put(target: "queue.Queue[Message]", item: Message, on_drop: Callable[[], None]) -> None:
         try:
-            self.messages.put_nowait(item)
+            target.put_nowait(item)
         except queue.Full:
             # Drop the oldest so the newest data keeps flowing; counted in the summary.
             with contextlib.suppress(queue.Empty):
-                self.messages.get_nowait()
-            self.on_drop()
+                target.get_nowait()
+            on_drop()
             try:
-                self.messages.put_nowait(item)
+                target.put_nowait(item)
             except queue.Full:
-                self.on_drop()
+                on_drop()

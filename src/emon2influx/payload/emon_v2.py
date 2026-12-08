@@ -26,11 +26,11 @@ class EmonV2Decoder(PayloadDecoder):
         if not isinstance(signature, str):
             raise RejectedMessage(Category.SIGNATURE, "datagram.signature missing")
         # s0 and s1 (pulse inputs) are not stored.
-        measured_at, state = _timestamp(datagram.get("timestamp", None), received_at)
+        measured_at, state = parse_timestamp(datagram.get("timestamp", None), received_at)
         return Payload(signature, p1, received_at, measured_at, state)
 
 
-def _timestamp(value: object, received_at: datetime) -> tuple[datetime | None, str]:
+def parse_timestamp(value: object, received_at: datetime) -> tuple[datetime | None, str]:
     if value is None:
         return None, "missing"
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:

@@ -37,6 +37,7 @@ class Settings:
     influx_bucket: str
     influx_token: str = field(repr=False)
     influx_measurement: str
+    influx_log_measurement: str
     influx_batch_size: int
     influx_flush_interval_ms: int
 
@@ -76,6 +77,7 @@ class Settings:
             influx_bucket=reader.text("INFLUX_BUCKET", None if writing else ""),
             influx_token=reader.text("INFLUX_TOKEN", None if writing else ""),
             influx_measurement=reader.text("INFLUX_MEASUREMENT", "dsmr"),
+            influx_log_measurement=reader.text("INFLUX_LOG_MEASUREMENT", "kit_log"),
             influx_batch_size=reader.integer("INFLUX_BATCH_SIZE", 500, 1, 50_000),
             influx_flush_interval_ms=reader.integer("INFLUX_FLUSH_INTERVAL_MS", 1000, 50, 60_000),
             spool_dir=Path(reader.text("SPOOL_DIR", "spool")),

@@ -10,6 +10,7 @@ from .diagnostics import ErrorEvent, ErrorReporter
 from .errors import Category
 from .fieldmap import FieldMapPublisher, FieldMapState
 from .health import HealthReporter
+from .kitlog import LogPipeline
 from .metrics import Metrics
 from .payload.registry import DecoderRegistry
 from .pipeline import Pipeline
@@ -24,6 +25,7 @@ from .telegram.parser import TelegramParser
 from .watchdog import Watchdog
 
 QUEUE_SIZE = 10_000
+LOG_QUEUE_SIZE = 500
 
 
 @dataclass
@@ -32,6 +34,8 @@ class Components:
     metrics: Metrics
     reporter: ErrorReporter
     messages: "queue.Queue[Message]"
+    logs: "queue.Queue[Message]"
+    log_pipeline: LogPipeline
     source: MqttSource
     pipeline: Pipeline
     spool: DiskSpool
@@ -85,7 +89,15 @@ def build(settings: Settings, writer: Writer | None = None) -> Components:
             ErrorEvent(Category.QUEUE_DROPPED, "parser could not keep up; oldest message dropped")
         )
 
-    source = MqttSource(settings, messages, dropped)
+    logs: queue.Queue[Message] = queue.Queue(maxsize=LOG_QUEUE_SIZE)
+    log_pipeline = LogPipeline(
+        settings.influx_log_measurement, settings.signature_prefixes, metrics
+    )
+
+    def log_dropped() -> None:
+        metrics.incr("log_dropped")
+
+    source = MqttSource(settings, messages, dropped, logs, log_dropped)
     field_map = (
         FieldMapPublisher(
             writer, FieldMapState(settings.spool_dir.parent / "state" / "fieldmap.json")
@@ -98,6 +110,8 @@ def build(settings: Settings, writer: Writer | None = None) -> Components:
         metrics,
         reporter,
         messages,
+        logs,
+        log_pipeline,
         source,
         pipeline,
         spool,
