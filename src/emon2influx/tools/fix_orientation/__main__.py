@@ -24,6 +24,7 @@ in full, so keep those files private (they are git-ignored).
 
 import argparse
 import logging
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,6 +57,11 @@ def open_store(env_file: Path, bucket: str | None = None) -> InfluxStore:
         bucket or env["INFLUX_BUCKET"],
         env["INFLUX_TOKEN"],
         env.get("INFLUX_MEASUREMENT") or "dsmr",
+        float(
+            env.get("INFLUX_MAX_REQUESTS_PER_MINUTE")
+            or os.environ.get("INFLUX_MAX_REQUESTS_PER_MINUTE")
+            or 0
+        ),
     )
 
 

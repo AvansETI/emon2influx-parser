@@ -1,10 +1,11 @@
 """InfluxDB access for the counter correction, behind a protocol so tests can use a fake."""
 
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from .votes import DayStats
@@ -50,6 +51,25 @@ class Store(Protocol):
     def write(self, lines: list[str]) -> None: ...
 
 
+def nanoseconds(record: Any) -> int:
+    """The exact time of a query record in ns since the epoch.
+
+    ``record.get_time()`` is a ``datetime`` and drops the last three digits. A point written
+    back at the truncated time lands next to the original instead of replacing it, so the time
+    is computed in Flux (``_ns``) and read as an integer.
+    """
+    return int(record["_ns"])
+
+
+def _before(stop: datetime) -> str:
+    """RFC 3339 for the last nanosecond before ``stop`` (Influx's delete stop is inclusive).
+
+    ``stop`` is a whole second (a day boundary).
+    """
+    last = stop.astimezone(UTC) - timedelta(seconds=1)
+    return last.strftime("%Y-%m-%dT%H:%M:%S") + ".999999999Z"
+
+
 def checked(signature: str) -> str:
     """Signatures are inlined into Flux and line protocol; only well-formed ones pass."""
     if not _SIGNATURE.fullmatch(signature):
@@ -83,9 +103,87 @@ def energy_line(measurement: str, signature: str, point: EnergyPoint) -> str:
     )
 
 
+class RateLimiter:
+    """Token bucket for a proxy in front of InfluxDB that limits requests per minute per IP.
+
+    ``per_minute`` is the sustained rate, ``burst`` the number of requests that may go at once.
+    ``per_minute`` 0 switches the limiter off.
+    """
+
+    def __init__(
+        self,
+        per_minute: float,
+        burst: int = 5,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.rate = per_minute / 60
+        self.burst = burst
+        self._clock = clock
+        self._sleep = sleep
+        self._tokens = float(burst)
+        self._last = clock()
+
+    def wait(self) -> None:
+        if self.rate <= 0:
+            return
+        now = self._clock()
+        self._tokens = min(self.burst, self._tokens + (now - self._last) * self.rate)
+        self._last = now
+        if self._tokens < 1:
+            self._sleep((1 - self._tokens) / self.rate)
+            self._last = self._clock()
+            self._tokens = 1
+        self._tokens -= 1
+
+
+class _Limited:
+    """Calls to the wrapped InfluxDB API object wait for the rate limiter first.
+
+    With ``retries`` a call that fails (the proxy closing a connection, a time-out) is repeated
+    with a growing pause. Only for reads and deletes: repeating those is harmless.
+    """
+
+    def __init__(
+        self,
+        api: Any,
+        limiter: RateLimiter,
+        retries: int = 0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._api = api
+        self._limiter = limiter
+        self._retries = retries
+        self._sleep = sleep
+
+    def __getattr__(self, name: str) -> Any:
+        target = getattr(self._api, name)
+        if not callable(target):
+            return target
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            for attempt in range(self._retries + 1):
+                self._limiter.wait()
+                try:
+                    return target(*args, **kwargs)
+                except Exception:
+                    if attempt == self._retries:
+                        raise
+                    self._sleep(2**attempt)
+
+        return call
+
+
 class InfluxStore:
     def __init__(
-        self, url: str, org: str, bucket: str, token: str, measurement: str = "dsmr"
+        self,
+        url: str,
+        org: str,
+        bucket: str,
+        token: str,
+        measurement: str = "dsmr",
+        max_requests_per_minute: float = 0,
     ) -> None:
         from influxdb_client.client.influxdb_client import InfluxDBClient
         from influxdb_client.client.write_api import SYNCHRONOUS
@@ -94,8 +192,10 @@ class InfluxStore:
         self.org = org
         self.measurement = measurement
         self.client = InfluxDBClient(url=url, token=token, org=org, timeout=300_000)
-        self.query_api = self.client.query_api()
-        self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
+        limiter = RateLimiter(max_requests_per_minute)
+        self.query_api = _Limited(self.client.query_api(), limiter, retries=5)
+        self.write_api = _Limited(self.client.write_api(write_options=SYNCHRONOUS), limiter)
+        self.delete_api = _Limited(self.client.delete_api(), limiter, retries=5)
 
     def _range(self, start: datetime, stop: datetime) -> str:
         return (
@@ -172,12 +272,13 @@ data
   |> filter(fn: (r) => r._field == "energy_consumed" or r._field == "energy_produced")
   |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
   |> filter(fn: (r) => exists r.energy_consumed and exists r.energy_produced)
+  |> map(fn: (r) => ({{r with _ns: uint(v: r._time)}}))
 '''
             for record in self.query_api.query_stream(flux):
-                moment: datetime = record.get_time()
-                ns = (moment - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1) * 1000
                 yield EnergyPoint(
-                    ns, float(record["energy_consumed"]), float(record["energy_produced"])
+                    nanoseconds(record),
+                    float(record["energy_consumed"]),
+                    float(record["energy_produced"]),
                 )
 
     def raw_lines(
@@ -189,10 +290,10 @@ data
             flux = f'''{self._range(chunk_start, chunk_stop)}
   |> filter(fn: (r) => r._measurement == "{self.measurement}" and r.signature == "{sig}")
   |> filter(fn: (r) => {field_filter})
+  |> map(fn: (r) => ({{r with _ns: uint(v: r._time)}}))
 '''
             for record in self.query_api.query_stream(flux):
-                moment: datetime = record.get_time()
-                ns = (moment - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1) * 1000
+                ns = nanoseconds(record)
                 value = record.get_value()
                 if isinstance(value, float):
                     yield f"{self.measurement},signature={sig} {record.get_field()}={value!r} {ns}"
@@ -233,8 +334,9 @@ data
         flux = f"""{self._range(start, stop)}
   |> filter(fn: (r) => r._measurement == "{self.measurement}" and r.signature == "{sig}")
   |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
+  |> map(fn: (r) => ({{r with _ns: uint(v: r._time)}}))
 """
-        skip = {"result", "table", "_start", "_stop", "_time", "_measurement", "signature"}
+        skip = {"result", "table", "_start", "_stop", "_time", "_measurement", "signature", "_ns"}
         lines = []
         for table in self.query_api.query(flux):
             for record in table.records:
@@ -242,17 +344,15 @@ data
                 for key, value in record.values.items():
                     if key not in skip and value is not None:
                         point = point.field(key, value)
-                moment: datetime = record.get_time()
-                ns = (moment - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1) * 1000
-                lines.append(point.time(ns, WritePrecision.NS).to_line_protocol())
+                lines.append(point.time(nanoseconds(record), WritePrecision.NS).to_line_protocol())
         return lines
 
     def delete_points(self, signature: str, start: datetime, stop: datetime) -> None:
         """Deletes all points of a household in [start, stop). Influx's stop is inclusive."""
         sig = checked(signature)
-        self.client.delete_api().delete(
+        self.delete_api.delete(
             start,
-            stop - timedelta(microseconds=1),
+            _before(stop),
             f'_measurement="{self.measurement}" AND signature="{sig}"',
             bucket=self.bucket,
             org=self.org,

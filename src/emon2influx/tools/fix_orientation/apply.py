@@ -108,13 +108,12 @@ def _write_with_retry(store: Store, batch: list[str], sleep: Callable[[float], N
 
 
 def record(store: Store, period: Period, kind: str, points: int) -> None:
-    store.write(
-        [
-            f"{CORRECTIONS},signature={checked(period.signature)} "
-            f'from="{period.start}",to="{period.stop}",kind="{kind}",points={points}i '
-            f"{time.time_ns()}"
-        ]
+    line = (
+        f"{CORRECTIONS},signature={checked(period.signature)} "
+        f'from="{period.start}",to="{period.stop}",kind="{kind}",points={points}i '
+        f"{time.time_ns()}"
     )
+    _write_with_retry(store, [line], time.sleep)
 
 
 def verify(store: Store, period: Period) -> dict[str, int]:

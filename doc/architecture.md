@@ -626,6 +626,12 @@ No other field is touched.
 **Implementation details:**
 
 - **Daily statistics** are queried in blocks of 60 days. Years in one query exceed the reverse proxy's time-out. On the LXC, which reaches InfluxDB directly, a full plan is faster than through the proxy (about one minute per household with years of data).
+- **Exact times.** Points are read with their time in nanoseconds (computed in Flux). A
+  `datetime` only holds microseconds; a point written back at the truncated time would land
+  next to the original instead of replacing it.
+- **Rate limit.** Behind a reverse proxy that limits requests per minute, set
+  `INFLUX_MAX_REQUESTS_PER_MINUTE` (env file or environment; 0 or unset is off). Reads and
+  deletes are repeated after a failed request; writes already were.
 - **The swap is computed from the backup**, not from the live data. An interrupted run that is started again writes the same values again; nothing is swapped back.
 - **Stricter than the app's rule:**
   - only days with a margin of at least 0.2 kWh between the two counters vote;

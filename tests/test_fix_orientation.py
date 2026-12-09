@@ -235,3 +235,74 @@ def test_cli_refuses_production_without_flag(tmp_path: Path) -> None:
         main(["restore", "--env", str(env), "--backup", str(tmp_path / "x.lp.gz"), "--yes"])
     with pytest.raises(SystemExit, match="--yes"):
         main(["restore", "--env", str(env), "--backup", str(tmp_path / "x.lp.gz")])
+
+
+def test_nanoseconds_keeps_the_exact_time():
+    from emon2influx.tools.fix_orientation.store import nanoseconds
+
+    # 2024-05-27T22:00:06.51152986Z: the last three digits must survive
+    assert nanoseconds({"_ns": 1716847206511529860}) == 1716847206511529860
+
+
+def test_delete_stop_is_the_last_nanosecond_before_the_day_boundary():
+    from datetime import UTC, datetime
+
+    from emon2influx.tools.fix_orientation.store import _before
+
+    assert _before(datetime(2024, 5, 28, 22, 0, tzinfo=UTC)) == "2024-05-28T21:59:59.999999999Z"
+
+
+def test_rate_limiter_allows_a_burst_then_paces_to_the_rate():
+    from emon2influx.tools.fix_orientation.store import RateLimiter
+
+    now = [0.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(60, burst=3, clock=lambda: now[0], sleep=sleep)
+    for _ in range(3):
+        limiter.wait()
+    assert slept == []  # the burst goes through at once
+    for _ in range(5):
+        limiter.wait()
+    assert slept == [1.0] * 5  # 60 per minute: one per second
+
+
+def test_rate_limiter_is_off_at_zero():
+    from emon2influx.tools.fix_orientation.store import RateLimiter
+
+    slept: list[float] = []
+    limiter = RateLimiter(0, sleep=slept.append)
+    for _ in range(100):
+        limiter.wait()
+    assert slept == []
+
+
+def test_limited_api_repeats_a_failing_read_and_then_gives_up():
+    import pytest
+
+    from emon2influx.tools.fix_orientation.store import RateLimiter, _Limited
+
+    class Api:
+        calls = 0
+
+        def query(self, flux: str) -> str:
+            self.calls += 1
+            if self.calls < 3:
+                raise OSError("connection closed")
+            return "ok"
+
+    api, slept = Api(), []
+    limited = _Limited(api, RateLimiter(0), retries=5, sleep=slept.append)
+    assert limited.query("x") == "ok"
+    assert slept == [1, 2]
+
+    class Down:
+        def query(self, flux: str) -> str:
+            raise OSError("down")
+
+    with pytest.raises(OSError):
+        _Limited(Down(), RateLimiter(0), retries=2, sleep=lambda s: None).query("x")
