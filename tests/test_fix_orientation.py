@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from emon2influx.tools.fix_orientation import apply as apply_mod
-from emon2influx.tools.fix_orientation.plan import Plan, make_plan
+from emon2influx.tools.fix_orientation.plan import Period, Plan, make_plan
 from emon2influx.tools.fix_orientation.store import (
     Correction,
     EnergyPoint,
@@ -306,3 +306,58 @@ def test_limited_api_repeats_a_failing_read_and_then_gives_up():
 
     with pytest.raises(OSError):
         _Limited(Down(), RateLimiter(0), retries=2, sleep=lambda s: None).query("x")
+
+
+def test_edge_state() -> None:
+    a = EnergyPoint(1, 5000.0, 1000.0)
+    assert apply_mod.edge_state(a, EnergyPoint(2, 5001.0, 1000.5)) == "continuous"
+    assert apply_mod.edge_state(a, EnergyPoint(2, 1000.5, 5001.0)) == "flip"
+    assert apply_mod.edge_state(a, EnergyPoint(2, 9000.0, 3000.0)) == "step"
+    assert apply_mod.edge_state(None, a) == "nodata"
+    # Nearly equal counters cannot be told apart.
+    assert (
+        apply_mod.edge_state(EnergyPoint(1, 5000.0, 4990.0), EnergyPoint(2, 5001.0, 4991.0))
+        == "ambiguous"
+    )
+
+
+def test_apply_refuses_a_period_that_would_break_the_counters(tmp_path: Path) -> None:
+    # Nothing is really swapped: the counters carry on at both edges.
+    store = FakeStore(60, set())
+    period = Period(
+        SIG,
+        day_start(day(30)).isoformat(),
+        day_start(day(40)).isoformat(),
+        day(30).isoformat(),
+        day(39).isoformat(),
+        10,
+        10,
+        1.0,
+    )
+    before = dict(store.points)
+    with pytest.raises(apply_mod.EdgeError):
+        apply_mod.apply_period(store, period, tmp_path, "dsmr")
+    assert store.points == before and store.records == []
+    apply_mod.apply_period(store, period, tmp_path, "dsmr", allow_continuous_edges=True)
+    assert store.records
+
+
+def test_apply_stops_where_the_original_flips_back(tmp_path: Path) -> None:
+    store = FakeStore(60, set(range(10, 25)))
+    before = dict(store.points)
+    # The plan reaches past the real end (day 25 is already as named).
+    period = Period(
+        SIG,
+        day_start(day(10)).isoformat(),
+        day_start(day(30)).isoformat(),
+        day(10).isoformat(),
+        day(29).isoformat(),
+        15,
+        20,
+        1.0,
+    )
+    result = apply_mod.apply_period(store, period, tmp_path, "dsmr")
+    assert result.cut and result.points == 15 * 24
+    for ns in store._in(day_start(day(25)), day_start(day(30))):
+        assert store.points[ns] == before[ns]  # untouched
+    assert set(apply_mod.edges(store, result.period)) <= {"continuous", "ambiguous"}

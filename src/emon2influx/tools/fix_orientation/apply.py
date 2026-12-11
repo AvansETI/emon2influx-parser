@@ -11,11 +11,11 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .plan import Period, effective_corrections
-from .store import CORRECTIONS, Store, checked, energy_line
+from .store import CORRECTIONS, EnergyPoint, Store, checked, energy_line
 from .votes import Vote, vote_days
 
 log = logging.getLogger("emon2influx.fix_orientation")
@@ -24,12 +24,82 @@ BATCH = 5000
 HEADER = "# emon2influx fix_orientation backup"
 
 
+TOLERANCE_KWH = 50.0
+EDGE_DAYS = 3
+
+
+class EdgeError(RuntimeError):
+    """Swapping would break the continuity of the counters at an edge of the period."""
+
+
 @dataclass
 class Result:
     period: Period
     points: int
     backup: Path
     verified: dict[str, int]
+    edges: tuple[str, str] = ("", "")
+    cut: bool = False  # the original flipped back inside the period; only the part before swapped
+
+
+def edge_state(before: EnergyPoint | None, after: EnergyPoint | None) -> str:
+    """How two neighbouring points relate: the counters carry on, exchange places, or neither.
+
+    A real swap shows as `flip` at an edge of the original data; after a correct correction the
+    edge is `continuous`. `continuous` in the original means swapping would create a jump.
+    """
+    if before is None or after is None:
+        return "nodata"
+    near = TOLERANCE_KWH
+    if (
+        abs(after.consumed - before.consumed) < near
+        and abs(after.produced - before.produced) < near
+    ):
+        # With nearly equal counters there is nothing to tell apart.
+        return "continuous" if abs(after.consumed - after.produced) > 2 * near else "ambiguous"
+    if (
+        abs(after.consumed - before.produced) < near
+        and abs(after.produced - before.consumed) < near
+    ):
+        return "flip"
+    return "step"
+
+
+def _first_last(points: Iterator[EnergyPoint]) -> tuple[EnergyPoint | None, EnergyPoint | None]:
+    first = last = None
+    for point in points:
+        first = first or point
+        last = point
+    return first, last
+
+
+def edges(store: Store, period: Period) -> tuple[str, str]:
+    """Edge states of the data as it is now, around [start, stop)."""
+    start, stop = period.bounds()
+    window = timedelta(days=EDGE_DAYS)
+    _, before = _first_last(store.energy_points(period.signature, start - window, start))
+    inside_first, inside_last = _first_last(store.energy_points(period.signature, start, stop))
+    after, _ = _first_last(store.energy_points(period.signature, stop, stop + window))
+    return edge_state(before, inside_first), edge_state(inside_last, after)
+
+
+def _point(line: str) -> EnergyPoint:
+    _, fields, stamp = line.split(" ")
+    values = dict(f.split("=", 1) for f in fields.split(","))
+    return EnergyPoint(
+        int(stamp), float(values["energy_consumed"]), float(values["energy_produced"])
+    )
+
+
+def flip_back(lines: list[str]) -> int | None:
+    """Index of the first point where the original counters exchange places again, if any."""
+    previous = None
+    for index, line in enumerate(lines):
+        point = _point(line)
+        if previous is not None and edge_state(previous, point) == "flip":
+            return index
+        previous = point
+    return None
 
 
 def backup_path(directory: Path, period: Period) -> Path:
@@ -132,15 +202,54 @@ def already_corrected(store: Store, period: Period) -> bool:
     return any(c.start < stop and start < c.stop for c in done)
 
 
-def apply_period(store: Store, period: Period, backups: Path, measurement: str) -> Result:
+def apply_period(
+    store: Store,
+    period: Period,
+    backups: Path,
+    measurement: str,
+    *,
+    allow_continuous_edges: bool = False,
+) -> Result:
     backups.mkdir(parents=True, exist_ok=True)
     path = backup_path(backups, period)
-    expected = write_backup(store, period, path, measurement)
-    written = write_lines(store, (swapped(line) for line in read_backup(path)))
-    if written != expected:
-        raise RuntimeError(f"wrote {written} points, backup holds {expected}")
+    write_backup(store, period, path, measurement)
+    lines = list(read_backup(path))
+    cut = flip_back(lines)
+    if cut is not None:
+        # The original corrected itself inside the period (e.g. the old parser was fixed): the
+        # points from there on are already right and must stay as they are.
+        stop = datetime.fromtimestamp(_point(lines[cut]).time_ns // 1000 / 1_000_000, UTC)
+        period = Period(
+            period.signature,
+            period.start,
+            stop.isoformat(),
+            period.first_day,
+            stop.date().isoformat(),
+            period.voted_days,
+            period.days,
+            period.agreement,
+        )
+        lines = lines[:cut]
+    start, stop_at = period.bounds()
+    window = timedelta(days=EDGE_DAYS)
+    _, before = _first_last(store.energy_points(period.signature, start - window, start))
+    after, _ = _first_last(store.energy_points(period.signature, stop_at, stop_at + window))
+    state = (
+        edge_state(before, _point(lines[0]) if lines else None),
+        edge_state(_point(lines[-1]) if lines else None, after) if cut is None else "cut",
+    )
+    if not allow_continuous_edges and "continuous" in state:
+        raise EdgeError(
+            f"edges {state}: the original counters carry on at an edge, swapping would create "
+            "a jump; probably a false positive (check with the power values, or allow it)"
+        )
+    written = write_lines(store, (swapped(line) for line in lines))
+    if written != len(lines):
+        raise RuntimeError(f"wrote {written} points, expected {len(lines)}")
     record(store, period, "counters_swapped", written)
-    return Result(period, written, path, verify(store, period))
+    return Result(
+        period, written, path, verify(store, period), edges(store, period), cut is not None
+    )
 
 
 def restore(store: Store, path: Path) -> tuple[Period, int]:

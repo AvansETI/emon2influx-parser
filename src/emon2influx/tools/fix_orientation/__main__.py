@@ -110,11 +110,24 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 "already corrected, skipped"
             )
             continue
-        result = apply_mod.apply_period(store, period, args.backups, store.measurement)
+        try:
+            result = apply_mod.apply_period(
+                store,
+                period,
+                args.backups,
+                store.measurement,
+                allow_continuous_edges=args.allow_continuous_edges,
+            )
+        except apply_mod.EdgeError as error:
+            print(
+                f"{mask(period.signature)} {period.first_day} - {period.last_day}: SKIPPED, {error}"
+            )
+            continue
+        note = " (cut where the original flips back)" if result.cut else ""
         print(
             f"{mask(period.signature)} {period.first_day} - {period.last_day}: "
-            f"{result.points} points swapped; backup {result.backup.name}; "
-            f"votes now {result.verified}"
+            f"{result.points} points swapped{note}; backup {result.backup.name}; "
+            f"votes now {result.verified}; edges now {result.edges}"
         )
     return 0
 
@@ -125,7 +138,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     for period in plan.periods():
         print(
             f"{mask(period.signature)} {period.first_day} - {period.last_day}: "
-            f"{apply_mod.verify(store, period)}"
+            f"{apply_mod.verify(store, period)}; edges {apply_mod.edges(store, period)}"
         )
     return 0
 
@@ -177,6 +190,11 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--backups", type=Path, default=Path("backups"))
             p.add_argument("--yes", action="store_true")
             p.add_argument("--allow-production", action="store_true")
+            p.add_argument(
+                "--allow-continuous-edges",
+                action="store_true",
+                help="swap even when the original counters carry on at an edge of the period",
+            )
         p.set_defaults(func=func)
 
     p = sub.add_parser("restore")

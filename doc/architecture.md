@@ -632,6 +632,14 @@ No other field is touched.
 - **Rate limit.** Behind a reverse proxy that limits requests per minute, set
   `INFLUX_MAX_REQUESTS_PER_MINUTE` (env file or environment; 0 or unset is off). Reads and
   deletes are repeated after a failed request; writes already were.
+- **Continuity at the edges.** The day votes alone are not reliable: on days with equal import
+  and export they mark periods as swapped that are not. Before writing, `apply` compares the
+  original counters just outside each edge with the first and last point inside. When they carry
+  on (`continuous`), swapping would create a jump and the period is skipped (override with
+  `--allow-continuous-edges` after checking the power values). When the original exchanges the
+  counters back inside the period (an earlier parser fix), only the points before that moment
+  are swapped. `apply` and `verify` print the edge states after the correction: `continuous`
+  is right, `flip` is wrong.
 - **The swap is computed from the backup**, not from the live data. An interrupted run that is started again writes the same values again; nothing is swapped back.
 - **Stricter than the app's rule:**
   - only days with a margin of at least 0.2 kWh between the two counters vote;
