@@ -79,8 +79,8 @@ def test_errors_go_to_the_error_log_only(
 def test_worker_runs_messages_through_to_the_sink(tmp_path: Path) -> None:
     c = build(settings(tmp_path, HEALTH_FILE=""), writer=DryRunWriter())
     received = datetime(2026, 11, 16, 17, 10, 30, tzinfo=UTC)
-    c.messages.put((payload(with_crc(DSMR50_LINES)), received))
-    c.messages.put((b"1", received))
+    c.messages.put((payload(with_crc(DSMR50_LINES)), received, None))
+    c.messages.put((b"1", received, None))
     worker = Worker(c.messages, c.pipeline, c.sink, c.summary)
     assert worker.drain() == 2
     c.sink.tick()
@@ -94,7 +94,7 @@ def test_health_file_reports_status(tmp_path: Path) -> None:
 
     c = build(settings(tmp_path, HEALTH_FILE=str(tmp_path / "health.json")), writer=DryRunWriter())
     assert c.health is not None
-    c.messages.put((payload(with_crc(DSMR50_LINES)), datetime(2026, 11, 16, tzinfo=UTC)))
+    c.messages.put((payload(with_crc(DSMR50_LINES)), datetime(2026, 11, 16, tzinfo=UTC), None))
     Worker(c.messages, c.pipeline, c.sink, c.summary, c.health).drain()
     c.sink.tick()
     c.health.write()

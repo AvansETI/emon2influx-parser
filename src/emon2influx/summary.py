@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from .metrics import Metrics
 from .sink.spool import DiskSpool
+from .source.acks import AckTracker
 
 log = logging.getLogger("emon2influx")
 
@@ -22,11 +23,13 @@ class SummaryReporter:
         metrics: Metrics,
         spool: DiskSpool,
         *,
+        acks: AckTracker | None = None,
         every_s: float = SUMMARY_EVERY_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.metrics = metrics
         self.spool = spool
+        self.acks = acks
         self.every_s = every_s
         self.clock = clock
         self._last = clock()
@@ -46,7 +49,9 @@ class SummaryReporter:
             f"spool={self.spool.count_files()} batch(es)/{self.spool.size_bytes / 1e6:.1f} MB "
             f"errors={{{_join(sorted(snap.errors.items()))}}} "
             f"unknown_obis={{{_join(snap.unknown_codes.most_common(10))}}} "
-            f"logs={c['logs']} log_rejected={c['log_rejected']} log_dropped={c['log_dropped']}"
+            f"logs={c['logs']} log_rejected={c['log_rejected']} log_dropped={c['log_dropped']} "
+            f"redelivered={c['redelivered']} unacked={self.acks.unacked() if self.acks else 0} "
+            f"oldest_unacked_s={self.acks.oldest_s() if self.acks else 0:.0f}"
         )
         log.info(line)
         return line

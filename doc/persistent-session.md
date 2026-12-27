@@ -1,6 +1,6 @@
 # Persistent session and acknowledge after processing (#4)
 
-Status: proposed.
+Status: approved 2026-12-27, built; not yet tried against a broker.
 
 ## 1. Now
 
@@ -20,7 +20,7 @@ The client uses `manual_ack=True` (paho 2.x). A QoS 1 message is acknowledged on
 | InfluxDB not reachable | the batch is in the spool (synced to disk) |
 | InfluxDB rejects the data | it is in the quarantine file |
 | Rejected or failing in the pipeline | after it is quarantined or counted |
-| Spool write fails (disk full) | not yet; the batch stays in memory and is tried again |
+| Spool write fails (disk full) | not yet; the batch stays in memory and is tried again (at most 100 000 lines) |
 | QoS 0 | never; unchanged |
 
 MQTT requires acknowledgements in the order of receipt, so every message goes through the sink, also one without points:

@@ -122,7 +122,7 @@ class FakeClient:
 
 
 def message(payload_bytes: bytes) -> Any:
-    return SimpleNamespace(payload=payload_bytes)
+    return SimpleNamespace(payload=payload_bytes, qos=0, mid=0, dup=False)
 
 
 def test_source_routes_by_shape(tmp_path: Path) -> None:
@@ -146,10 +146,10 @@ def test_source_routes_by_shape(tmp_path: Path) -> None:
 
 def test_worker_writes_logs_and_leaves_meter_data_alone(tmp_path: Path) -> None:
     c = build(settings(tmp_path, HEALTH_FILE=""), writer=DryRunWriter())
-    c.messages.put((payload(with_crc(DSMR50_LINES)), RECEIVED))
-    c.messages.put((b"1", RECEIVED))
-    c.logs.put((log_message(), RECEIVED))
-    c.logs.put((b'{"log": {"level": "info"}}', RECEIVED))  # malformed
+    c.messages.put((payload(with_crc(DSMR50_LINES)), RECEIVED, None))
+    c.messages.put((b"1", RECEIVED, None))
+    c.logs.put((log_message(), RECEIVED, None))
+    c.logs.put((b'{"log": {"level": "info"}}', RECEIVED, None))  # malformed
     worker = Worker(
         c.messages, c.pipeline, c.sink, c.summary, logs=c.logs, log_pipeline=c.log_pipeline
     )

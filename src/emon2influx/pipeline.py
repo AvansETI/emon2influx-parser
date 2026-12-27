@@ -28,6 +28,19 @@ class Pipeline:
 
     def process(self, raw: bytes, received_at: datetime) -> list[str]:
         self.metrics.incr("messages")
+        try:
+            return self._process(raw, received_at)
+        except Exception as error:  # a bug after parsing: a redelivery would hit it again
+            self.metrics.incr("rejected")
+            event = ErrorEvent(
+                Category.INTERNAL,
+                f"{type(error).__name__}: {error}",
+                traceback=traceback.format_exc(),
+            )
+            self.reporter.report(event, raw=raw, quarantine=True)
+            return []
+
+    def _process(self, raw: bytes, received_at: datetime) -> list[str]:
         signature = None
         try:
             payload, signature = self.decoders.decode(raw, received_at)

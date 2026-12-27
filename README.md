@@ -36,6 +36,10 @@ otherwise):
 - Logs: stderr, `LOG_DIR/emon2influx-parser.log`, errors in `LOG_DIR/errors.log`, rejected
   messages in `QUARANTINE_FILE` (identifiers removed). An hourly summary is in the main log.
 - When InfluxDB is unreachable, batches are kept in `SPOOL_DIR` and replayed later.
+- A QoS 1 message is acknowledged to the broker only when its data is written, spooled or
+  quarantined. With `MQTT_CLEAN_SESSION=false`, `MQTT_QOS=1` and a unique `MQTT_CLIENT_ID` the
+  broker keeps messages while the parser is down. The broker needs higher queue limits than its
+  defaults, see doc/persistent-session.md.
 - `SIGNATURE_PREFIXES` (default `2019-ETI-EMON-V01,2026-MNEXT-EMON-V02`) lists the accepted kit
   generations. V02 kits add a `timestamp` (Unix seconds, UTC), which becomes the time of the
   electricity points; without a usable one the receive time is used (doc/architecture.md §3.3, §5).

@@ -49,12 +49,12 @@ class Worker:
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set():
             try:
-                raw, received_at = self.messages.get(timeout=0.25)
+                raw, received_at, ack = self.messages.get(timeout=0.25)
             except queue.Empty:
                 # Idle: this is when kit logs get their turn.
                 self._process_logs(LOG_BURST)
             else:
-                self.sink.add(self.pipeline.process(raw, received_at))
+                self.sink.add(self.pipeline.process(raw, received_at), ack)
                 # One log per meter message, so logs cannot starve under constant load.
                 self._process_logs(1)
             self._guarded("summary", self.summary.maybe_report)
@@ -68,10 +68,10 @@ class Worker:
             return
         for _ in range(limit):
             try:
-                raw, received_at = self.logs.get_nowait()
+                raw, received_at, ack = self.logs.get_nowait()
             except queue.Empty:
                 return
-            self.sink.add(self.log_pipeline.process(raw, received_at))
+            self.sink.add(self.log_pipeline.process(raw, received_at), ack)
 
     def _guarded(self, site: str, call: Callable[[], None]) -> None:
         """A failing housekeeping call must not stop the loop; logged once per hour per site."""
@@ -89,9 +89,9 @@ class Worker:
         count = 0
         while True:
             try:
-                raw, received_at = self.messages.get_nowait()
+                raw, received_at, ack = self.messages.get_nowait()
             except queue.Empty:
                 self._process_logs(LOG_QUEUE_DRAIN)
                 return count
-            self.sink.add(self.pipeline.process(raw, received_at))
+            self.sink.add(self.pipeline.process(raw, received_at), ack)
             count += 1

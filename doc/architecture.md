@@ -355,7 +355,7 @@ class diagrams are in [class-diagram.md](class-diagram.md).
    - The timestamp is fixed when the message is received and stored in the line protocol, so replayed points land at their original time.
 7. **4xx responses are not retried.** A 4xx other than 429 means bad data or missing permission. The batch goes to the quarantine file and is reported.
 
-Limit: messages that never arrive are lost. That happens when the parser itself or the MQTT connection is down, because the kits publish with QoS 0 and the broker does not keep them.
+Limit: messages that never arrive are lost. That happens when the parser or its MQTT connection is down, for messages with QoS 0 (older kits, untimed messages) or without a persistent session; see `persistent-session.md` for QoS 1.
 
 ## 8. Errors and diagnostics
 
@@ -509,7 +509,7 @@ The version shown in the log becomes `<version>+<short sha>`, so every build is 
 4. Unpack to `/opt/emon2influx-parser/releases/<sha>/`, create a venv there and install from the wheelhouse **offline** (`--no-index`). Nothing is fetched from PyPI on the LXC.
 5. Check the configuration with the new version, without connecting (`python -m emon2influx --check-config`). A configuration the new version rejects stops the update before the switch.
 6. Switch the symlink `/opt/emon2influx-parser/current` to the new release atomically, then restart the service.
-   - The parser stops cleanly on SIGTERM: queue drained, last batch written or spooled.
+   - The parser stops cleanly on SIGTERM: queue drained, last batch written or spooled and acknowledged, then disconnected.
    - The spool is plain line protocol, so a new version replays what the old one left.
 7. Health check (below), up to 90 s. On failure:
    - switch the symlink back and restart the previous release;
