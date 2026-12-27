@@ -21,12 +21,12 @@ trap 'rm -f src/emon2influx/build.json' EXIT
 
 "$python" -m pip wheel --quiet --wheel-dir "$pkg/wheelhouse" .
 # Everything must be pure Python, so the package runs on any CPU architecture.
-if find "$pkg/wheelhouse" -name '*.whl' ! -name '*-none-any.whl' | grep -q .; then
+if [ -n "$(find "$pkg/wheelhouse" -name '*.whl' ! -name '*-none-any.whl' -print -quit)" ]; then
   echo "platform-specific wheels found:" >&2
   find "$pkg/wheelhouse" -name '*.whl' ! -name '*-none-any.whl' >&2
   exit 1
 fi
-cp -r deploy "$pkg/deploy"
+cp -R deploy "$pkg/deploy"
 cp LICENSE NOTICE "$pkg/"
 
 version="$("$python" -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
