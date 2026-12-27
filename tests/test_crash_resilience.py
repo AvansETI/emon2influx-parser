@@ -44,7 +44,7 @@ class ListSink:
     def __init__(self) -> None:
         self.lines: list[str] = []
 
-    def add(self, lines: list[str]) -> None:
+    def add(self, lines: list[str], ack: object = None) -> None:
         self.lines.extend(lines)
 
 
@@ -109,19 +109,19 @@ def test_rate_limit_applies_to_traceback(tmp_path: Path, caplog: pytest.LogCaptu
 
 def test_run_and_drain_survive_internal_error(tmp_path: Path) -> None:
     pipeline, _, _ = make(tmp_path, failures=2)
-    messages: queue.Queue[tuple[bytes, datetime]] = queue.Queue()
+    messages: queue.Queue[tuple[bytes, datetime, None]] = queue.Queue()
     sink = ListSink()
     stop = threading.Event()
     summary = Summary(on_call=lambda: stop.set() if messages.empty() else None)
     worker = Worker(messages, pipeline, sink, summary)  # type: ignore[arg-type]
     for _ in range(3):
-        messages.put((GOOD, RECEIVED))
+        messages.put((GOOD, RECEIVED, None))
     worker.run(stop)
     assert sink.lines  # the third message was written after two failures
 
     pipeline.parser.failures = 1  # type: ignore[attr-defined]
-    messages.put((GOOD, RECEIVED))
-    messages.put((GOOD, RECEIVED))
+    messages.put((GOOD, RECEIVED, None))
+    messages.put((GOOD, RECEIVED, None))
     before = len(sink.lines)
     assert worker.drain() == 2
     assert len(sink.lines) > before

@@ -97,7 +97,10 @@ def build(settings: Settings, writer: Writer | None = None) -> Components:
     def log_dropped() -> None:
         metrics.incr("log_dropped")
 
-    source = MqttSource(settings, messages, dropped, logs, log_dropped)
+    def redelivered() -> None:
+        metrics.incr("redelivered")
+
+    source = MqttSource(settings, messages, dropped, logs, log_dropped, redelivered)
     field_map = (
         FieldMapPublisher(
             writer, FieldMapState(settings.spool_dir.parent / "state" / "fieldmap.json")
@@ -116,7 +119,7 @@ def build(settings: Settings, writer: Writer | None = None) -> Components:
         pipeline,
         spool,
         sink,
-        SummaryReporter(metrics, spool),
+        SummaryReporter(metrics, spool, acks=source.acks),
         field_map,
         HealthReporter(
             settings.health_file,
@@ -125,6 +128,7 @@ def build(settings: Settings, writer: Writer | None = None) -> Components:
             metrics=metrics,
             delivery=delivery,
             spool=spool,
+            acks=source.acks,
         )
         if settings.health_file
         else None,

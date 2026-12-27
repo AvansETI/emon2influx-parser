@@ -4,22 +4,30 @@ are replayed later (doc/architecture.md §7).
 This class only coordinates: `Delivery` makes one attempt, `BackoffPolicy` decides when to try
 again, `SpoolReplayer` empties the spool and `DiskSpool` stores. New batches go to the spool
 while it is not empty, so points reach InfluxDB in order.
+
+A message is acknowledged when all its lines are safe: written, spooled or quarantined. Messages
+without lines go through here too, so acknowledgements keep the order of receipt.
 """
 
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 
 from ..diagnostics import ErrorEvent, ErrorReporter
 from ..errors import Category
 from ..metrics import Metrics
+from ..source.acks import Ack
 from .backoff import BackoffPolicy
 from .delivery import Delivery, Outcome
 from .replay import SpoolReplayer
 from .spool import DiskSpool
 
 log = logging.getLogger("emon2influx")
+
+# Only reached when the spool cannot be written and messages without acknowledgement keep coming.
+MAX_PENDING_LINES = 100_000
 
 
 class InfluxSink:
@@ -45,17 +53,27 @@ class InfluxSink:
         self.replayer = SpoolReplayer(spool, delivery, self.backoff, clock)
         self.outage_since: float | None = None
         self._pending: list[str] = []
+        self._acks: deque[tuple[int, Ack]] = deque()  # (lines that must be safe, ack)
+        self._added = 0  # lines ever queued
+        self._safe = 0  # lines written, spooled or quarantined
+        self._blocked = False  # the spool could not be written
         self._cond = threading.Condition()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     # --- producer side ---------------------------------------------------------------------
 
-    def add(self, lines: list[str]) -> None:
-        if not lines:
+    def add(self, lines: list[str], ack: Ack | None = None) -> None:
+        if not lines and ack is None:
             return
         with self._cond:
+            if self._blocked and len(self._pending) + len(lines) > MAX_PENDING_LINES:
+                self.metrics.incr("dropped", len(lines))  # not acknowledged: the broker keeps it
+                return
             self._pending.extend(lines)
+            self._added += len(lines)
+            if ack is not None:
+                self._acks.append((self._added, ack))
             if len(self._pending) >= self.batch_size:
                 self._cond.notify()
 
@@ -73,7 +91,7 @@ class InfluxSink:
     def _run(self) -> None:
         while not self._stop.is_set():
             with self._cond:
-                if len(self._pending) < self.batch_size:
+                if self._blocked or len(self._pending) < self.batch_size:
                     self._cond.wait(self.flush_interval_s)
             try:
                 self.tick()
@@ -96,16 +114,17 @@ class InfluxSink:
         if not empty and self.delivery.last_error and self.outage_since is None:
             self._outage_started()
         while batch := self._take_batch():
-            if not self.spool.is_empty() or not self.backoff.ready():
-                self._to_spool(batch)
-                continue
-            outcome = self.delivery.send(batch)
-            if outcome is Outcome.RETRY:
+            if self.spool.is_empty() and self.backoff.ready():
+                outcome = self.delivery.send(batch)
+                if outcome is not Outcome.RETRY:
+                    self.backoff.succeeded()
+                    self._mark_safe(len(batch))
+                    continue
                 self.backoff.failed()
                 self._outage_started()
-                self._to_spool(batch)
-            else:
-                self.backoff.succeeded()
+            if not self._to_spool(batch):
+                break
+        self._send_acks()
         if self.outage_since is not None and self.spool.is_empty() and self.backoff.ready():
             log.info(
                 "InfluxDB is writable again after %.0f s; spool replayed",
@@ -121,13 +140,37 @@ class InfluxSink:
             )
         return batch
 
+    def _mark_safe(self, count: int) -> None:
+        with self._cond:
+            self._safe += count
+            self._blocked = False
+        self._send_acks()
+
+    def _send_acks(self) -> None:
+        while True:
+            with self._cond:
+                if not self._acks or self._acks[0][0] > self._safe:
+                    return
+                _, ack = self._acks.popleft()
+            ack()
+
     def _outage_started(self) -> None:
         if self.outage_since is None:
             self.outage_since = self.clock()
             log.error("%s; buffering to the spool and retrying", self.delivery.last_error)
 
-    def _to_spool(self, batch: list[str]) -> None:
-        dropped = self.spool.append(batch)
+    def _to_spool(self, batch: list[str]) -> bool:
+        """False when the spool cannot be written; the batch stays queued."""
+        try:
+            dropped = self.spool.append(batch)
+        except OSError as error:
+            with self._cond:
+                self._pending[:0] = batch
+                first = not self._blocked
+                self._blocked = True
+            if first:
+                log.error("cannot write the spool: %s; keeping the data in memory", error)
+            return False
         self.metrics.incr("spooled", len(batch))
         if dropped:
             self.metrics.incr("dropped", dropped)
@@ -135,3 +178,5 @@ class InfluxSink:
                 Category.SPOOL_DROPPED, f"spool full; dropped the {dropped} oldest point(s)"
             )
             self.reporter.report(event, count=dropped)
+        self._mark_safe(len(batch))
+        return True

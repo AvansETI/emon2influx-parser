@@ -49,9 +49,11 @@ class App:
             self.worker.run(self.stop)
         finally:
             log.info("stopping")
-            self.c.source.stop()
+            # Acknowledgements need the connection: disconnect after the data is safe.
+            self.c.source.stop_receiving()
             self.worker.drain()
             self.c.sink.close()
+            self.c.source.stop()
             self.c.summary.report()
             log.info("stopped; spool holds %d batch(es)", self.c.spool.count_files())
         return 0

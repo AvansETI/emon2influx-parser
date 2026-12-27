@@ -14,6 +14,7 @@ from pathlib import Path
 from .metrics import Metrics
 from .sink.delivery import Delivery
 from .sink.spool import DiskSpool
+from .source.acks import AckTracker
 
 log = logging.getLogger("emon2influx")
 
@@ -30,6 +31,7 @@ class HealthReporter:
         metrics: Metrics,
         delivery: Delivery,
         spool: DiskSpool,
+        acks: AckTracker | None = None,
         every_s: float = HEALTH_EVERY_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -39,6 +41,7 @@ class HealthReporter:
         self.metrics = metrics
         self.delivery = delivery
         self.spool = spool
+        self.acks = acks
         self.every_s = every_s
         self.clock = clock
         self.started_at = datetime.now(UTC)
@@ -59,6 +62,9 @@ class HealthReporter:
             "messages": self.metrics.total("messages"),
             "last_written_at": written.isoformat() if written else None,
             "spool_files": self.spool.count_files(),
+            "unacked": self.acks.unacked() if self.acks else 0,
+            "oldest_unacked_s": round(self.acks.oldest_s()) if self.acks else 0,
+            "redelivered": self.metrics.total("redelivered"),
         }
 
     def write(self) -> None:
